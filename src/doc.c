@@ -295,6 +295,15 @@ int tab_next(const Fmt *f, int col)
     return ((col - 1) / tw + 1) * tw + 1;
 }
 
+/* WordStar treats the left margin as a tab stop when the paragraph margin is to its
+   left, so "*<Tab>text" lines up the text of a hanging indent */
+int tab_stop(const Fmt *f, int col, int lm)
+{
+    int t = tab_next(f, col);
+    if (lm > col && lm < t) t = lm;
+    return t;
+}
+
 int parse_measure(const wchar_t *s, int horiz, int *out)
 {
     while (*s == ' ') s++;
@@ -582,6 +591,7 @@ static uint8_t fx_toggle(uint8_t fx, wch c)
     }
     return fx;
 }
+int fx_toggle_pub(int fx, wch c) { return fx_toggle((uint8_t)fx, c); }
 
 /* ------------------------------------------------------------------ layout */
 static void addline(Doc *d, Line *l)
@@ -753,31 +763,49 @@ relayout:
                 w = col - 1;
                 l.col = 0; start = 1;
             } else {
-                int maxcol = rm;
+                /* The line is broken where it would pass the right margin when printed.
+                   pos is the printed position in thousandths of an inch, measured with the
+                   real font, so proportional and smaller fonts fill the line; with the
+                   standard 10-pitch font this is the same as counting columns. */
+                int maxcol = rm, maxpos = rm * 100 + 2;
+                int pos = (start - 1) * 100, wspos = pos;
+                int cfont = font, cfx = fx;
+                int psfx = (ps->bold ? FX_BOLD : 0) | (ps->italic ? FX_ITALIC : 0);
+                (void)maxcol;
                 for (e = s; e < p->n; e++) {
                     wch c = p->t[e];
-                    if (IS_TAG(c)) continue;
-                    if (c == SHY) {
-                        if (col <= maxcol && e > s) { lastbrk = e + 1; wbrk = col - start + 1; }
+                    if (IS_TAG(c)) {
+                        if (IS_FONTTAG(c)) cfont = (short)(c - TG_FONT0); else cfx = fx_toggle((uint8_t)cfx, c);
                         continue;
                     }
-                    int ncol;
-                    if (c == '\t') ncol = tab_next(&f, col);
-                    else if (IS_SPECIAL(c)) ncol = col + special_width(d, p, c);
-                    else ncol = col + 1;
+                    int efx = cfx | psfx;
+                    if (c == SHY) {
+                        if (pos + char_mils(cfont, efx, '-') <= maxpos && e > s) { lastbrk = e + 1; wbrk = col - start + 1; }
+                        continue;
+                    }
+                    int ncol, npos;
+                    if (c == '\t') { ncol = tab_stop(&f, col, lm); npos = (tab_stop(&f, pos / 100 + 1, lm) - 1) * 100; }
+                    else if (IS_SPECIAL(c)) {
+                        ncol = col + special_width(d, p, c);
+                        int m = 0;
+                        if (IS_PNUM(c)) { for (const wchar_t *q = p->pnlab; *q; q++) m += char_mils(cfont, efx, *q); if (!m) m = 100; }
+                        else { wchar_t b[24]; int nb = note_label(d, c, b, 24); for (int q = 0; q < nb; q++) m += char_mils(cfont, efx | FX_SUPER, b[q]); }
+                        npos = pos + m;
+                    }
+                    else { ncol = col + 1; npos = pos + char_mils(cfont, efx, c); }
                     if (c == ' ') {
                         int k = e;
                         while (k < p->n && (p->t[k] == ' ' || IS_TAG(p->t[k]))) k++;
                         lastbrk = k; wbrk = col - start;
-                        col = ncol;
-                        wstart = k; wscol = col;
+                        col = ncol; pos = npos;
+                        wstart = k; wscol = col; wspos = pos;
                         continue;
                     }
-                    if (e == wstart) wscol = col;
-                    if (c == '-' && ncol - 1 <= maxcol && e + 1 < p->n && p->t[e + 1] != ' ' && e > s) {
+                    if (e == wstart) { wscol = col; wspos = pos; }
+                    if (c == '-' && npos <= maxpos && e + 1 < p->n && p->t[e + 1] != ' ' && e > s) {
                         lastbrk = e + 1; wbrk = ncol - start;
                     }
-                    if (ncol - 1 > maxcol) {
+                    if (npos > maxpos) {
                         /* automatic hyphenation of the word that doesn't fit */
                         if (f.hy && wstart >= s && wstart <= e && lastbrk <= wstart) {
                             int we = e;
@@ -791,11 +819,13 @@ relayout:
                             word[wl] = 0;
                             char pts[80];
                             if (ok && wl >= 5 && hyph_points(word, wl, f.lang, pts)) {
+                                int hm = char_mils(cfont, efx, '-');
                                 for (int i = wl - 3; i >= 1; i--) {
                                     if (!(pts[i] & 1)) continue;
-                                    int hcol = wscol + i + 1;     /* column of the hyphen */
-                                    if (hcol <= maxcol) {
-                                        e = map[i] + 1; w = hcol - start + 1; hyph = 1;
+                                    int hp = wspos + hm;     /* printed end of "part-" */
+                                    for (int q = 0; q <= i; q++) hp += char_mils(cfont, efx, word[q]);
+                                    if (hp <= maxpos) {
+                                        e = map[i] + 1; w = wscol + i + 1 - start + 1; hyph = 1;
                                         goto brk;
                                     }
                                 }
@@ -806,7 +836,7 @@ relayout:
                         w = col - start;
                         goto brk;
                     }
-                    col = ncol;
+                    col = ncol; pos = npos;
                 }
                 w = col - start;
                 {
@@ -841,6 +871,7 @@ relayout:
             l.y2 = (short)cury2;
             l.width = (short)w; l.rm = (short)rm; l.align = align;
             l.colno = (uint8_t)colno; l.xoff = (short)(colno * xoffunit);
+            l.scol = (short)start; l.lmcol = (short)lm;
             if (e >= p->n) l.flags |= LF_LAST;
             if (nondoc || !f.ww) l.col = 0;
             else {
@@ -937,7 +968,7 @@ int line_cols(Doc *d, Line *l, short **colsout)
             if ((l->s + k == l->e - 1 && !(l->flags & LF_LAST)) || tags) col++;
         } else if (c == '\t') {
             int c1 = col + 1;
-            col = (d->nondoc ? ((c1 - 1) / 8 + 1) * 8 + 1 : tab_next(fb, c1)) - 1;
+            col = (d->nondoc ? ((c1 - 1) / 8 + 1) * 8 + 1 : tab_stop(fb, c1, l->lmcol)) - 1;
         } else {
             col++;
             if (c == ' ' && extra && nsp) {

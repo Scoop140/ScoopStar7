@@ -19,7 +19,7 @@
 #include <wchar.h>
 
 #define APPNAME   L"ScoopStar"
-#define APPVER    L"7.1.2"
+#define APPVER    L"7.2"
 
 typedef uint32_t wch;               /* one document character (Unicode code point or tag) */
 
@@ -196,6 +196,7 @@ typedef struct {
     short xoff;         /* column offset (characters) for newspaper columns */
     short y2;           /* exact position below the top margin, in half lines */
     uint8_t colno;
+    short scol, lmcol;  /* 1-based start column of the line (pm or lm) and the paragraph's left margin */
 } Line;
 
 #define MAXTABS 32
@@ -274,6 +275,9 @@ int  note_add(Doc *d, const wch *t, int n);
 int  note_add_kind(Doc *d, const wch *t, int n, int kind, const wchar_t *mark);
 int  hyph_points(const wchar_t *word, int len, int lang, char *out);
 int  special_width(Doc *d, Para *p, wch c);
+int  char_mils(int font, int fx, wch c);
+int  fx_toggle_pub(int fx, wch c);      /* printed width in thousandths of an inch */
+int  tab_stop(const Fmt *f, int col, int lm);  /* next tab stop; the left margin is one in a hanging indent */
 int  graphic_parse(const wch *t, int n, double *w, double *h, wchar_t *path, int pathsz);
 void notes_dup(Doc *dst, Doc *src, wch *s, int n);
 int  note_label(Doc *d, wch c, wchar_t *buf, int n);     /* superscript number; returns width */

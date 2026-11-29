@@ -209,6 +209,44 @@ static HFONT get_font_sz(int font, int fx, double dpiy, int hp)
     return hf;
 }
 
+/* printed character widths in thousandths of an inch, measured once per font and kept */
+typedef struct { short font; uint8_t fx; short *w; HFONT hf; } MilTab;
+static MilTab miltab[48]; static int nmil;
+static HDC mildc;
+int char_mils(int font, int fx, wch c)
+{
+    if (c == SHY) return 0;
+    fx &= FX_BOLD | FX_ITALIC | FX_DOUBLE | FX_SUPER | FX_SUB;
+    if (fx & FX_DOUBLE) fx = (fx & ~FX_DOUBLE) | FX_BOLD;
+    if (font >= g_nfonts) font = -1;
+    MilTab *t = NULL;
+    for (int i = 0; i < nmil; i++) if (miltab[i].font == font && miltab[i].fx == fx) { t = &miltab[i]; break; }
+    if (!mildc) mildc = CreateCompatibleDC(NULL);
+    if (!t) {
+        if (nmil >= 48) { for (int i = 0; i < nmil; i++) { free(miltab[i].w); DeleteObject(miltab[i].hf); } nmil = 0; }
+        t = &miltab[nmil++];
+        t->font = (short)font; t->fx = (uint8_t)fx;
+        t->w = xmalloc(65536 * sizeof(short));
+        memset(t->w, 0xFF, 65536 * sizeof(short));
+        int hp = font >= 0 ? g_fonts[font].halfpts : DEFAULT_HALFPTS;
+        int h = (int)(hp / 2.0 * 1000.0 / 72.0 + 0.5);     /* 1000 units to the inch */
+        if (fx & (FX_SUPER | FX_SUB)) h = h * 2 / 3;
+        t->hf = CreateFontW(-h, 0, 0, 0, (fx & FX_BOLD) ? FW_BOLD : FW_NORMAL, (fx & FX_ITALIC) != 0, 0, 0, DEFAULT_CHARSET,
+                            OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH,
+                            font >= 0 ? g_fonts[font].name : DEFAULT_FONT);
+    }
+    if (c < 0x10000 && t->w[c] >= 0) return t->w[c];
+    HGDIOBJ old = SelectObject(mildc, t->hf);
+    wchar_t b[2]; int n = 1;
+    if (c >= 0x10000) { wch v = c - 0x10000; b[0] = 0xD800 + (v >> 10); b[1] = 0xDC00 + (v & 0x3FF); n = 2; }
+    else b[0] = (wchar_t)c;
+    SIZE sz; if (!GetTextExtentPoint32W(mildc, b, n, &sz)) sz.cx = 100;
+    SelectObject(mildc, old);
+    int w = sz.cx > 32000 ? 32000 : (int)sz.cx;
+    if (c < 0x10000) t->w[c] = (short)w;
+    return w;
+}
+
 static void draw_hf(HDC dc, const wchar_t *text, int number, double x, double y, double dpiy)
 {
     wchar_t out[300]; int k = 0;
@@ -295,6 +333,127 @@ static int note_flow(HDC dc, Doc *d, int idx, int font, double x0, double width,
     return lines;
 }
 
+/* ------------------------------------------------------------------ printed lines */
+/* Text is set with the real widths of its font: words follow one another with
+   the font's own space between them, tabs go to their stops, and a justified
+   line has its spaces widened so it ends exactly at the right margin. */
+static void print_line(Doc *d, HDC dc, Line *l, Fmt *f, double left, double y, double col_w, double line_h,
+                       double dpiy, int *refs, int *reffont, int *nref)
+{
+    Para *p = &d->p[l->p];
+    ParaStyle *ps = &g_pstyles[p->style < g_npstyles ? p->style : 0];
+    int len = l->e - l->s;
+    int psfx = (ps->bold ? FX_BOLD : 0) | (ps->italic ? FX_ITALIC : 0);
+    double xo = l->xoff * col_w;
+    int scol = l->scol > 0 ? l->scol : l->col + 1;
+    int lm = l->lmcol > 0 ? l->lmcol : scol;
+    double xstart = left + xo + (scol - 1) * col_w;
+    double xright = left + xo + l->rm * col_w;
+    /* the spaces that can be widened: between words, after any leading spaces and the last tab */
+    int jfrom = 0, jto = -1;
+    {
+        int k = len - 1;
+        while (k >= 0 && (p->t[l->s + k] == ' ' || IS_TAG(p->t[l->s + k]))) k--;
+        jto = k;
+        for (int j = 0; j <= jto; j++) if (p->t[l->s + j] == '\t') jfrom = j + 1;
+        while (jfrom <= jto && (p->t[l->s + jfrom] == ' ' || IS_TAG(p->t[l->s + jfrom]))) jfrom++;
+    }
+    double natural = 0, extra = 0, x = 0;
+    int nsp = 0;
+    double lastpen = xstart;
+    for (int pass = 0; pass < 2; pass++) {
+        uint8_t fx = l->fx0; int font = l->font0;
+        double pen = xstart;
+        lastpen = pen;
+        if (pass == 1) {
+            /* alignment from the measured width */
+            double avail = xright - xstart;
+            if (l->align == 'C') pen = xstart + (avail - natural) / 2;
+            else if (l->align == 'R') pen = xright - natural;
+            if (pen < left + xo) pen = left + xo;
+            if ((l->flags & LF_JUST) && nsp > 0 && natural < avail) extra = (avail - natural) / nsp;
+        }
+        int k = 0;
+        while (k < len) {
+            wch c = p->t[l->s + k];
+            if (IS_TAG(c)) {
+                if (IS_FONTTAG(c)) font = (int)(c - TG_FONT0); else fx = (uint8_t)fx_toggle_pub(fx, c);
+                k++; continue;
+            }
+            uint8_t efx = fx | psfx;
+            if (IS_PNUM(c)) {
+                SelectObject(dc, get_font(font, efx, dpiy));
+                SIZE sz; GetTextExtentPoint32W(dc, p->pnlab, (int)wcslen(p->pnlab), &sz);
+                if (pass) TextOutW(dc, (int)pen, (int)y, p->pnlab, (int)wcslen(p->pnlab));
+                pen += sz.cx; lastpen = pen; k++; continue;
+            }
+            if (IS_NOTE(c)) {
+                int ni = (int)(c - NOTEBASE);
+                wchar_t nb[16];
+                if (ni < d->nnotes && d->notes[ni].kind == NOTE_ANNOT) wcscpy(nb, d->notes[ni].mark[0] ? d->notes[ni].mark : L"*");
+                else swprintf(nb, 16, L"%d", ni < d->nnotes ? d->notes[ni].num : 0);
+                SelectObject(dc, get_font(font, (efx & ~FX_SUB) | FX_SUPER, dpiy));
+                SIZE sz; GetTextExtentPoint32W(dc, nb, (int)wcslen(nb), &sz);
+                if (pass) {
+                    TextOutW(dc, (int)pen, (int)(y - line_h * 0.33), nb, (int)wcslen(nb));
+                    if (*nref < 64 && ni < d->nnotes && d->notes[ni].kind != NOTE_END) { refs[*nref] = ni; reffont[*nref] = font; (*nref)++; }
+                }
+                pen += sz.cx; lastpen = pen; k++; continue;
+            }
+            if (c == '\t') {
+                int cur = (int)((pen - left - xo) / col_w + 0.001) + 1;
+                double npen = left + xo + (tab_stop(f, cur, lm) - 1) * col_w;
+                if (npen < pen) npen = pen;
+                pen = npen; lastpen = pen; k++; continue;
+            }
+            if (c == ' ' || c == 0xA0) {
+                SelectObject(dc, get_font(font, efx, dpiy));
+                SIZE sp; GetTextExtentPoint32W(dc, L" ", 1, &sp);
+                double w = sp.cx;
+                int widen = c == ' ' && k >= jfrom && k <= jto;
+                if (widen && pass == 0) nsp++;
+                if (widen && pass == 1) w += extra;
+                if (pass && (efx & (FX_UNDER | FX_STRIKE)) && k < jto) {
+                    /* keep underline/strikeout continuous across spaces between marked words */
+                    int more = 0;
+                    for (int j = k + 1; j < len; j++) { wch q = p->t[l->s + j]; if (q == TG_UNDER || q == TG_STRIKE) break; if (!IS_TAG(q) && q != ' ' && q != '\t') { more = 1; break; } }
+                    if (more) {
+                        HPEN pn = CreatePen(PS_SOLID, (int)(dpiy / 100) + 1, RGB(0, 0, 0));
+                        HGDIOBJ op = SelectObject(dc, pn);
+                        if (efx & FX_UNDER) { MoveToEx(dc, (int)pen, (int)(y + dpiy * 0.03), NULL); LineTo(dc, (int)(pen + w), (int)(y + dpiy * 0.03)); }
+                        if (efx & FX_STRIKE) { MoveToEx(dc, (int)pen, (int)(y - dpiy * 0.045), NULL); LineTo(dc, (int)(pen + w), (int)(y - dpiy * 0.045)); }
+                        SelectObject(dc, op); DeleteObject(pn);
+                    }
+                }
+                pen += w; k++; continue;
+            }
+            /* a word run with the same formatting */
+            wchar_t run[512]; int rn = 0;
+            while (k < len && rn < 500) {
+                wch q = p->t[l->s + k];
+                if (IS_TAG(q) || IS_SPECIAL(q) || q == ' ' || q == '\t' || q == 0xA0) break;
+                if (q == SHY) { if (k == len - 1 && !(l->flags & LF_LAST)) run[rn++] = '-'; k++; continue; }
+                if (q >= 0x10000) { wch v = q - 0x10000; run[rn++] = 0xD800 + (v >> 10); run[rn++] = 0xDC00 + (v & 0x3FF); }
+                else run[rn++] = (wchar_t)q;
+                k++;
+            }
+            if (!rn) continue;
+            SelectObject(dc, get_font(font, efx, dpiy));
+            SIZE sz; GetTextExtentPoint32W(dc, run, rn, &sz);
+            if (pass) {
+                double yy = y;
+                if (efx & FX_SUPER) yy -= line_h * 0.33;
+                if (efx & FX_SUB) yy += line_h * 0.18;
+                TextOutW(dc, (int)pen, (int)yy, run, rn);
+            }
+            pen += sz.cx; lastpen = pen;
+        }
+        if (pass == 0) natural = lastpen - xstart;    /* trailing spaces don't count */
+        else x = lastpen;
+    }
+    if (l->flags & LF_HYPH) TextOutW(dc, (int)x, (int)y, L"-", 1);
+}
+
 /* render one page; x0,y0 = device position of the paper's top-left corner */
 static void render_page(Doc *d, PageInfo *pi, HDC dc, int page, double dpix, double dpiy, double x0, double y0)
 {
@@ -353,93 +512,8 @@ static void render_page(Doc *d, PageInfo *pi, HDC dc, int page, double dpix, dou
             continue;
         }
         if (l->type != LT_TEXT || (l->flags & LF_DOT)) continue;
-        Para *p = &d->p[l->p];
-        ParaStyle *ps = &g_pstyles[p->style < g_npstyles ? p->style : 0];
-        short *cols;
-        int len = line_cols(d, l, &cols);
-        short *cc = xmalloc((len + 1) * sizeof(short));
-        memcpy(cc, cols, (len + 1) * sizeof(short));
-        for (int j = 0; j <= len; j++) cc[j] += l->xoff;
         double y = y0 + (f->mt + l->y2 / 2.0) * line_h + base_off;
-        uint8_t fx = l->fx0; int font = l->font0;
-        int k = 0;
-        double xend = -1e9; int gap = 0;
-        (void)0;
-        while (k < len) {
-            wch c = p->t[l->s + k];
-            if (IS_TAG(c)) {
-                if (IS_FONTTAG(c)) font = (int)(c - TG_FONT0);
-                else if (c == TG_BOLD) fx ^= FX_BOLD; else if (c == TG_ITALIC) fx ^= FX_ITALIC; else if (c == TG_UNDER) fx ^= FX_UNDER;
-                else if (c == TG_STRIKE) fx ^= FX_STRIKE; else if (c == TG_SUPER) fx ^= FX_SUPER; else if (c == TG_SUB) fx ^= FX_SUB;
-                else if (c == TG_DOUBLE) fx ^= FX_DOUBLE;
-                k++; continue;
-            }
-            uint8_t efx = fx | (ps->bold ? FX_BOLD : 0) | (ps->italic ? FX_ITALIC : 0);
-            if (IS_PNUM(c)) {
-                SelectObject(dc, get_font(font, efx, dpiy));
-                double x = left + cc[k] * col_w;
-                if (gap) { SIZE sp; GetTextExtentPoint32W(dc, L" ", 1, &sp); if (x < xend + sp.cx) x = xend + sp.cx; }
-                else if (x < xend) x = xend;
-                TextOutW(dc, (int)x, (int)y, p->pnlab, (int)wcslen(p->pnlab));
-                SIZE sz; GetTextExtentPoint32W(dc, p->pnlab, (int)wcslen(p->pnlab), &sz);
-                xend = x + sz.cx; gap = 0;
-                k++; continue;
-            }
-            if (IS_NOTE(c)) {
-                int ni = (int)(c - NOTEBASE);
-                wchar_t nb[16];
-                if (ni < d->nnotes && d->notes[ni].kind == NOTE_ANNOT) wcscpy(nb, d->notes[ni].mark[0] ? d->notes[ni].mark : L"*");
-                else swprintf(nb, 16, L"%d", ni < d->nnotes ? d->notes[ni].num : 0);
-                SelectObject(dc, get_font(font, (efx & ~FX_SUB) | FX_SUPER, dpiy));
-                double x = left + cc[k] * col_w;
-                if (x < xend) x = xend;
-                TextOutW(dc, (int)x, (int)(y - line_h * 0.33), nb, (int)wcslen(nb));
-                SIZE sz; GetTextExtentPoint32W(dc, nb, (int)wcslen(nb), &sz);
-                xend = x + sz.cx; gap = 0;
-                if (nref < 64 && ni < d->nnotes && d->notes[ni].kind != NOTE_END) { refs[nref] = ni; reffont[nref] = font; nref++; }
-                k++; continue;
-            }
-            if (c == '\t' || c == ' ' || c == 0xA0) {
-                gap = 1;
-                if (efx & (FX_UNDER | FX_STRIKE)) {
-                    /* keep underline/strikeout continuous across spaces between marked words */
-                    int more = 0;
-                    for (int j = k + 1; j < len; j++) { wch q = p->t[l->s + j]; if (q == TG_UNDER || q == TG_STRIKE) break; if (!IS_TAG(q) && q != ' ' && q != '\t') { more = 1; break; } }
-                    if (more) {
-                        HPEN pen = CreatePen(PS_SOLID, (int)(dpiy / 100) + 1, RGB(0, 0, 0));
-                        HGDIOBJ op = SelectObject(dc, pen);
-                        double x1 = left + cc[k] * col_w, x2 = left + cc[k + 1] * col_w;
-                        if (efx & FX_UNDER) { MoveToEx(dc, (int)x1, (int)(y + dpiy * 0.03), NULL); LineTo(dc, (int)x2, (int)(y + dpiy * 0.03)); }
-                        if (efx & FX_STRIKE) { MoveToEx(dc, (int)x1, (int)(y - dpiy * 0.045), NULL); LineTo(dc, (int)x2, (int)(y - dpiy * 0.045)); }
-                        SelectObject(dc, op); DeleteObject(pen);
-                    }
-                }
-                k++; continue;
-            }
-            /* a word run with the same formatting */
-            wchar_t run[512]; int rn = 0, start = k;
-            while (k < len && rn < 500) {
-                wch q = p->t[l->s + k];
-                if (IS_TAG(q) || IS_SPECIAL(q) || q == ' ' || q == '\t' || q == 0xA0) break;
-                if (q == SHY) { if (k == len - 1 && !(l->flags & LF_LAST)) run[rn++] = '-'; k++; continue; }
-                if (q >= 0x10000) { wch v = q - 0x10000; run[rn++] = 0xD800 + (v >> 10); run[rn++] = 0xDC00 + (v & 0x3FF); }
-                else run[rn++] = (wchar_t)q;
-                k++;
-            }
-            SelectObject(dc, get_font(font, efx, dpiy));
-            double yy = y;
-            if (efx & FX_SUPER) yy -= line_h * 0.33;
-            if (efx & FX_SUB) yy += line_h * 0.18;
-            /* words sit on the 10-per-inch grid, but never overlap a wider (larger or proportional) word before them */
-            double x = left + cc[start] * col_w;
-            if (gap) { SIZE sp; GetTextExtentPoint32W(dc, L" ", 1, &sp); if (x < xend + sp.cx) x = xend + sp.cx; }
-            else if (x < xend) x = xend;
-            TextOutW(dc, (int)x, (int)yy, run, rn);
-            SIZE sz; GetTextExtentPoint32W(dc, run, rn, &sz);
-            xend = x + sz.cx; gap = 0;
-        }
-        if (l->flags & LF_HYPH) TextOutW(dc, (int)xend, (int)y, L"-", 1);
-        free(cc);
+        print_line(d, dc, l, f, left, y, col_w, line_h, dpiy, refs, reffont, &nref);
     }
     /* footnotes at the foot of the page */
     if (nref) {

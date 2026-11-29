@@ -1,4 +1,4 @@
-# ScoopStar 7.1.2
+# ScoopStar 7.2
 
 A WordStar 7.0 for DOS work-alike for Windows 11, written in C.
 
@@ -42,6 +42,16 @@ features, and tested each version.
 - Starts in full screen (can be turned off in Screen Settings)
 - Protect and unprotect files, make directories, and file lists in natural
   order (chapter2 before chapter10)
+
+## What's new in 7.2
+
+- Proportional and other fonts print properly. Lines are broken where they
+  reach the right margin in the chosen font, words are set with the font's
+  own spacing, and justified lines end exactly at the right margin. (On
+  screen, lines in a narrower font can run past the right margin marker,
+  as in WordStar 7.) Documents in Courier New 12 print as before.
+- In a hanging indent (.pm left of .lm), Tab goes to the left margin, so
+  bullets typed as `*` Tab text line up exactly.
 
 ## What's new in 7.1.2
 

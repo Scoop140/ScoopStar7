@@ -1,4 +1,4 @@
-SCOOPSTAR 7.1.2
+SCOOPSTAR 7.2
 A WordStar 7.0 for DOS work-alike for Windows 10/11 (Scoop Suite)
 ==================================================================
 
@@ -123,6 +123,14 @@ DOCUMENT DEFAULTS
   its own dot commands. Shipped defaults: left margin column 1, right margin
   column 65 (6.5" of text), top margin 1.00", bottom margin 1.33", page
   offset 1.00", single spacing, full justification.
+
+PROPORTIONAL FONTS AND HANGING INDENTS
+  Lines are broken where they reach the right margin in the font you chose,
+  so a narrower font fits more on a line; on screen such lines can run past
+  the right margin marker. Preview and printing use the font's own spacing,
+  and justified lines (.oj on) end exactly at the right margin.
+  Bullets: .lm 5 and .pm 3, then type * and press Tab. In a hanging indent
+  Tab goes to the left margin, so the text lines up with the lines below.
 
 PAPER SIZE AND ORIENTATION
   .pw 8.5"   paper width (inches by default; c, p or r suffixes also work)
