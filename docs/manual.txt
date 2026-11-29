@@ -1,4 +1,4 @@
-SCOOPSTAR 7.2
+SCOOPSTAR 7.2.1
 A WordStar 7.0 for DOS work-alike for Windows 10/11 (Scoop Suite)
 ==================================================================
 

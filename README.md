@@ -1,4 +1,4 @@
-# ScoopStar 7.2
+# ScoopStar 7.2.1
 
 A WordStar 7.0 for DOS work-alike for Windows 11, written in C.
 
@@ -42,6 +42,12 @@ features, and tested each version.
 - Starts in full screen (can be turned off in Screen Settings)
 - Protect and unprotect files, make directories, and file lists in natural
   order (chapter2 before chapter10)
+
+## What's new in 7.2.1
+
+- Page numbers, headers, footers and footnotes stay in place when the
+  margins change partway through a document. They use the margins in
+  effect where the text begins.
 
 ## What's new in 7.2
 

@@ -96,9 +96,21 @@ static int en_cmp(const void *a, const void *b)
     return en_doc->notes[*(const int *)a].num - en_doc->notes[*(const int *)b].num;
 }
 
+/* the margins of the document as a whole: those in effect where its text begins.
+   Page numbers, headers, footers and notes use them, so they stay put when
+   the margins change for an indented passage. */
+static int g_doclm = 1, g_docrm = 65;
+
 static PageInfo *build_pages(Doc *d)
 {
     doc_layout(d, 0);
+    {
+        int i = 0;
+        while (i < d->np && para_is_dot(&d->p[i])) i++;
+        Fmt f0 = doc_fmt_at(d, i);
+        g_doclm = f0.lm; g_docrm = f0.rm;
+        if (g_docrm <= g_doclm) { g_doclm = d->base.lm; g_docrm = d->base.rm; }
+    }
     /* endnotes, in number order, paginated after the body */
     free(g_enlist); g_enlist = xmalloc((d->nnotes + 1) * sizeof(int)); g_nen = 0;
     for (int i = 0; i < d->nl; i++) {
@@ -472,20 +484,20 @@ static void render_page(Doc *d, PageInfo *pi, HDC dc, int page, double dpix, dou
     for (int j = 0; j < nhe; j++) {
         double y = y0 + (f->mt - f->hm - 1 - (nhe - 1 - j)) * line_h;
         if (y < y0 + dpiy * 0.25) y = y0 + dpiy * 0.25 + j * line_h;
-        if (P->he[j][0]) draw_hf(dc, P->he[j], P->number, left + (f->lm - 1) * col_w, y + base_off, dpiy);
+        if (P->he[j][0]) draw_hf(dc, P->he[j], P->number, left + (g_doclm - 1) * col_w, y + base_off, dpiy);
     }
     double fy = y0 + (f->pl - f->mb + f->fm - 1) * line_h + base_off;
-    if (nfo) { for (int j = 0; j < nfo; j++) if (P->fo[j][0]) draw_hf(dc, P->fo[j], P->number, left + (f->lm - 1) * col_w, fy + j * line_h, dpiy); }
+    if (nfo) { for (int j = 0; j < nfo; j++) if (P->fo[j][0]) draw_hf(dc, P->fo[j], P->number, left + (g_doclm - 1) * col_w, fy + j * line_h, dpiy); }
     else if (!P->op) {
         wchar_t nb[16]; swprintf(nb, 16, L"%d", P->number);
         SelectObject(dc, get_font(-1, 0, dpiy));
         SetTextAlign(dc, TA_CENTER | TA_BASELINE);
-        TextOutW(dc, (int)(left + (f->lm - 1 + (f->rm - f->lm + 1) / 2.0) * col_w), (int)fy, nb, (int)wcslen(nb));
+        TextOutW(dc, (int)(left + (g_doclm - 1 + (g_docrm - g_doclm + 1) / 2.0) * col_w), (int)fy, nb, (int)wcslen(nb));
         SetTextAlign(dc, TA_LEFT | TA_BASELINE);
     }
     if (page > d->npages) {
         /* endnote page */
-        double nx0 = left + (f->lm - 1) * col_w, width = (f->rm - f->lm + 1) * col_w;
+        double nx0 = left + (g_doclm - 1) * col_w, width = (g_docrm - g_doclm + 1) * col_w;
         double y = y0 + f->mt * line_h;
         if (P->en0 == 0) {
             SelectObject(dc, get_font(-1, FX_BOLD, dpiy));
@@ -519,7 +531,7 @@ static void render_page(Doc *d, PageInfo *pi, HDC dc, int page, double dpix, dou
     if (nref) {
         int usable = f->pl - f->mt - f->mb;
         double bottom = y0 + (f->mt + usable) * line_h;
-        double nx0 = left + (f->lm - 1) * col_w, width = (f->rm - f->lm + 1) * col_w;
+        double nx0 = left + (g_doclm - 1) * col_w, width = (g_docrm - g_doclm + 1) * col_w;
         int total = 0;
         for (int i = 0; i < nref; i++) total += note_flow(dc, d, refs[i], reffont[i], nx0, width, 0, line_h, dpiy, 0);
         double y = bottom - total * line_h;
